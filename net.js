@@ -3,8 +3,8 @@
 const NET=(()=>{
   const LIB='https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js',
     SRI='sha384-nlUQ8ZqCbvStErob+biJNzSgltf6urV3VGqhfIfzhmg9RXmpeRm76ELw0pYnKlTR';
-  const PREFIX='draci-ostrov-v1-',ABC='ABCDEFGHJKMNPQRSTUVWXYZ23456789',MAX=8,DEF={r:7,top:24,heavy:true};
-  const N={on:false,host:false,id:'',code:'',players:{},wins:0,duel:null,ask:null,busy:false};
+  const PREFIX='draci-ostrov-v1-',MAX=8,DEF={r:7,top:24,heavy:true};
+  const N={raf:0,on:false,host:false,id:'',players:{},wins:0,duel:null,ask:null,busy:false};
   let peer=null,conns={},up=null,sendT=0,sprites={},pend=null,tags={};
 
   // ---------- pomocné ----------
@@ -14,11 +14,8 @@ const NET=(()=>{
   const own=(o,k)=>typeof k==='string'&&Object.prototype.hasOwnProperty.call(o,k);
   const okId=s=>typeof s==='string'&&s.length<80&&!['__proto__','constructor','prototype'].includes(s);
   const el=id=>document.getElementById(id);
-  function status(t,err){const e=el('netst');if(e){e.textContent=t;e.style.color=err?'#ff8a8a':'#9fe8ff';}}
   function loadLib(){return window.Peer?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src=LIB;s.integrity=SRI;s.crossOrigin='anonymous';
     s.onload=ok;s.onerror=()=>{s.remove();no(new Error('lib'));};document.head.appendChild(s);});}
-  const newCode=()=>[...crypto.getRandomValues(new Uint8Array(6))].map(b=>ABC[b%ABC.length]).join('');
-  const ERR={'peer-unavailable':'Místnost s tímto kódem neexistuje.','network':'Nelze se spojit se serverem.','browser-incompatible':'Prohlížeč nepodporuje WebRTC.','webrtc':'Přímé spojení se nepodařilo.'};
 
   // ---------- čištění přijatých dat ----------
   function cleanP(d){
@@ -76,40 +73,55 @@ const NET=(()=>{
   const meState=()=>({id:N.id,name:P.name,cls:P.cls,race:P.race,x:P.x,y:P.y,face:P.face,state:P.state,t:P.t,moving:P.moving,hidden:P.hidden,aim:P.aim,
     hp:P.hp,maxHp:P.maxHp,level:P.level,wins:N.wins,duel:!!N.duel,need:(q=>q&&Q.st==='active'&&q.kill!=='dragon'?q.kill:null)(QUESTS[Q.i])});
 
-  // ---------- založení / připojení ----------
-  function fail(e){N.busy=false;status(ERR[e&&e.type]||'Spojení se nepodařilo, zkus to znovu.',true);cleanup();}
+  // ---------- společná místnost ----------
+  // Kdo otevře odkaz, zkusí místnost založit. Když už běží, připojí se. Po odchodu hostitele se to zopakuje.
+  const ROOM=(location.hash.slice(1).toLowerCase().replace(/[^a-z0-9]/g,'')||'lipova').slice(0,20);
+  let roomN=1,fails=0,lastSnap=0,retryT=null,info='Připojuji se…';
+  const roomId=()=>PREFIX+ROOM+'-'+roomN;
   function cleanup(){N.on=false;N.host=false;conns={};up=null;const p=peer;peer=null;if(p)try{p.destroy();}catch(e){}}
-  async function hostGame(){
-    if(N.busy)return;N.busy=true;status('Zakládám místnost…');
-    try{await loadLib();}catch(e){return fail({type:'network'});}
-    N.code=newCode();const my=peer=new Peer(PREFIX+N.code);
-    my.on('open',()=>{if(peer!==my)return;N.busy=false;N.on=true;N.host=true;N.id='h';startGame();panel();toast('Místnost '+N.code+' je otevřená','#9fe8ff');});
+  function retry(ms,txt){cleanup();N.busy=false;if(txt)info=txt;panel();clearTimeout(retryT);retryT=setTimeout(auto,ms+Math.random()*600);}
+  async function auto(){
+    if(N.on||N.busy)return;N.busy=true;info='Připojuji se…';panel();
+    try{await loadLib();}catch(e){return retry(10000,'Bez internetu – hraješ sám');}
+    tryHost();}
+  function tryHost(){
+    const my=peer=new Peer(roomId());
+    my.on('open',()=>{if(peer!==my||N.on)return;N.busy=false;N.on=true;N.host=true;N.id='h';fails=0;panel();});
     my.on('connection',accept);
-    my.on('disconnected',()=>{if(peer===my&&N.on)try{my.reconnect();}catch(e){}});
-    my.on('error',e=>{if(peer!==my)return;if(!N.on){if(e.type==='unavailable-id'){cleanup();N.busy=false;hostGame();}else fail(e);}});}
+    my.on('disconnected',()=>{if(peer===my&&N.on)setTimeout(()=>{if(peer===my&&my.disconnected&&!my.destroyed)try{my.reconnect();}catch(e){}},1500);});
+    my.on('error',e=>{if(peer!==my)return;
+      if(N.on){if(e.type==='unavailable-id')lost();return;}
+      if(e.type==='unavailable-id'){cleanup();tryJoin();}else retry(8000,e.type==='browser-incompatible'?'Prohlížeč neumí online hru':'Server neodpovídá – hraješ sám');});}
+  function tryJoin(){
+    const my=peer=new Peer();
+    const tm=setTimeout(()=>{if(peer===my&&!N.on){if(++fails>=2){fails=0;roomN=roomN%6+1;}retry(500);}},9000);
+    const stop=()=>clearTimeout(tm);
+    my.on('error',e=>{if(peer!==my||N.on)return;stop();retry(e.type==='peer-unavailable'?600:6000);});
+    my.on('open',()=>{if(peer!==my||up)return;const c=up=my.connect(roomId(),{reliable:true,serialization:'json'});
+      c.on('open',()=>raw(c,{t:'hello',v:1}));
+      c.on('data',m=>{try{if(up!==c||!m)return;
+        if(m.t==='full'){stop();fails=0;roomN=roomN%6+1;retry(200);return;}
+        if(m.t==='welcome'&&!N.on){stop();if(!okId(m.id))return;N.busy=false;N.on=true;N.host=false;N.id=m.id;fails=0;lastSnap=performance.now();
+          enemies=[];dragon=null;proj=proj.filter(p=>p.owner==='p');panel();return;}
+        if(N.on)fromHost(m);}catch(e){console.warn(e);}});
+      const bye=()=>{if(up===c&&N.on)lost();};c.on('close',bye);c.on('error',bye);});}
   function accept(c){
     const id=c.peer;if(!okId(id)){c.close();return;}
     c.on('open',()=>{if(conns[id]||Object.keys(conns).length>=MAX-1){raw(c,{t:'full'});setTimeout(()=>c.close(),300);return;}
-      conns[id]=c;c.ready=false;c.budget=0;});
-    c.on('data',m=>{try{if(conns[id]===c)fromClient(id,c,m);}catch(e){console.warn(e);}});
-    const bye=()=>{if(conns[id]!==c)return;delete conns[id];dropPlayer(id);bcast({t:'bye',id});};
-    c.on('close',bye);c.on('error',bye);}
-  async function join(code){
-    if(N.busy)return;code=String(code||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
-    if(code.length!==6){status('Kód má 6 znaků.',true);return;}
-    N.busy=true;status('Připojuji se…');
-    try{await loadLib();}catch(e){return fail({type:'network'});}
-    N.code=code;const my=peer=new Peer();
-    const tm=setTimeout(()=>{if(peer===my&&!N.on)fail({type:'webrtc'});},20000);
-    my.on('error',e=>{if(peer!==my)return;if(!N.on){clearTimeout(tm);fail(e);}});
-    my.on('open',()=>{const c=up=my.connect(PREFIX+code,{reliable:true,serialization:'json'});
-      c.on('open',()=>raw(c,{t:'hello',v:1}));
-      c.on('data',m=>{try{if(up!==c||!m)return;
-        if(m.t==='full'){clearTimeout(tm);N.busy=false;cleanup();status('Místnost je plná.',true);return;}
-        if(m.t==='welcome'&&!N.on){clearTimeout(tm);if(!okId(m.id))return;N.busy=false;N.on=true;N.host=false;N.id=m.id;startGame();panel();return;}
-        if(N.on)fromHost(m);}catch(e){console.warn(e);}});
-      const bye=()=>{if(up===c&&N.on)lost();};c.on('close',bye);c.on('error',bye);});}
-  function lost(){for(const id in N.players)dropPlayer(id);if(N.duel)endDuel('left');cleanup();panel();toast('Spojení s hostitelem skončilo, hraješ dál sám','#ff9a9a');proj=proj.filter(p=>p.owner==='p');populate();}
+      conns[id]=c;c.ready=false;c.budget=0;c.seen=performance.now();});
+    c.on('data',m=>{try{if(conns[id]===c){c.seen=performance.now();fromClient(id,c,m);}}catch(e){console.warn(e);}});
+    c.on('close',()=>kick(id,c));c.on('error',()=>kick(id,c));}
+  function kick(id,c){if(conns[id]!==c)return;delete conns[id];dropPlayer(id);bcast({t:'bye',id});try{c.close();}catch(e){}}
+  // spojení spadlo: příšery zůstanou a místnost převezme ten, kdo je první
+  function lost(){for(const id in N.players)dropPlayer(id);cleanup();N.busy=false;roomN=1;
+    proj=proj.filter(p=>p.owner==='p');if(!enemies.length)populate();else if(!dragon)dragonTimer=120;
+    for(const e of enemies){EID=Math.max(EID,e.id);if(e.type==='dragon'&&e.hp<e.max*0.5)e.phase=2;}
+    retry(300);}
+  setInterval(()=>{const t=performance.now();if(!N.on)return;
+    if(N.host){for(const id in conns)if(t-conns[id].seen>15000)kick(id,conns[id]);if(peer&&peer.destroyed)lost();}
+    else if(t-lastSnap>10000)lost();},3000);
+  addEventListener('pagehide',()=>{if(peer)try{peer.destroy();}catch(e){}});
+  addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 
   // ---------- zprávy ----------
   function fromClient(id,c,m){
@@ -125,7 +137,7 @@ const NET=(()=>{
       else if(m.to==='*'){bcast({t:'rel',from:id,m:m.m},id);relIn(id,m.m,false);}
       else if(okId(m.to)&&conns[m.to])raw(conns[m.to],{t:'rel',from:id,m:m.m});}}
   function fromHost(m){
-    if(m.t==='snap')snapIn(m);
+    if(m.t==='snap'){lastSnap=performance.now();snapIn(m);}
     else if(m.t==='bye')dropPlayer(m.id);
     else if(m.t==='kill'){const e=enemies.find(e=>e.id===m.id);if(e){enemies=enemies.filter(x=>x!==e);if(e===dragon)dragon=null;deathLocal(e);}}
     else if(m.t==='hurt')hurtPlayer(cl(m.dmg,0,60),fin(m.x),fin(m.y),cl(m.kb,0,300));
@@ -248,9 +260,10 @@ const NET=(()=>{
   function openChat(){if(!N.on)return;for(const k in keys)keys[k]=false;const i=el('chatin');i.classList.remove('hide');i.focus();}
   function closeChat(send){const i=el('chatin'),s=i.value.trim();i.value='';i.classList.add('hide');i.blur();if(send&&s){rel('*',{k:'chat',s});chatAdd(P.name,s);}}
   let panelT=0;
-  function panel(){const p=el('net');p.classList.toggle('hide',!N.on);if(!N.on)return;p.textContent='';
+  function panel(){const p=el('net');p.classList.remove('hide');p.textContent='';
     const add=(t,c)=>{const d=document.createElement('div');d.textContent=t;if(c)d.style.color=c;p.appendChild(d);};
-    add('Kód: '+N.code+(N.host?' (hostitel)':''),'#ffd84a');add(`${P.name} · úr. ${P.level} · ⚔ ${N.wins}`,'#7ef08a');
+    if(!N.on||!P){add(info,'#ffd84a');return;}
+    add(`Společný ostrov${roomN>1?' '+roomN:''} · hráčů ${1+Object.keys(N.players).length}`,'#ffd84a');add(`${P.name} · úr. ${P.level} · ⚔ ${N.wins}`,'#7ef08a');
     for(const r of Object.values(N.players))add(`${r.name} · úr. ${r.level} · ⚔ ${r.wins}`);
     add('Enter = chat · T u hráče = souboj','#8a7a9a');}
   function drawTags(){const s=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--s'))||1;
@@ -265,7 +278,7 @@ const NET=(()=>{
   function need(){for(const r of Object.values(N.players))if(r.need)return r.need;return null;}
 
   // skrytá záložka hostitele nesmí zastavit svět ostatním
-  try{const w=new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)'])));w.onmessage=()=>{if(N.on&&document.hidden)step(performance.now(),false);};}catch(e){}
+  try{const w=new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)'])));w.onmessage=()=>{if(N.on&&performance.now()-N.raf>200)step(performance.now(),false);};}catch(e){}
   addEventListener('blur',()=>{for(const k in keys)keys[k]=false;});
-  return Object.assign(N,{hostGame,join,tick,mark,sendNew,target,hurtRemote,aoe,killed,sendHit,challenge,answer,pvpOut,locked,foes,bound,openChat,closeChat,drawTags,drawRemote,near,need,updReplicas});
+  return Object.assign(N,{auto,tick,mark,sendNew,target,hurtRemote,aoe,killed,sendHit,challenge,answer,pvpOut,locked,foes,bound,openChat,closeChat,drawTags,drawRemote,near,need,updReplicas});
 })();

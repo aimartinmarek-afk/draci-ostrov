@@ -149,12 +149,13 @@ canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges}
         <div><div class="hd">Nasazené artefakty</div><div class="grid eq" id="equip"></div><div class="hd">Statistiky</div><div id="stats"></div></div>
         <div><div class="hd">Batoh</div><div class="grid" id="bag"></div></div>
       </div>
+      <button class="ob" onclick="changeHero()" style="margin-top:calc(var(--s)*3px)">Změnit postavu</button>
       <div id="itip">Najeď myší na předmět…</div>
       <div class="ih">Klik = nasadit / sundat artefakt, vypít lektvar · I nebo Esc = zavřít</div>
     </div></div>
   </div>
 </div>
-<script src="net.js"></script>
+<script src="net.js?v=2"></script>
 <script>
 "use strict";
 // ================= ZÁKLAD =================
@@ -706,10 +707,10 @@ const keys={},pressed={};
 addEventListener('keydown',e=>{initAudio();
   if(e.target&&e.target.tagName==='INPUT'){const ent=e.code==='Enter'||e.code==='NumpadEnter',id=e.target.id;
     if(id==='chatin'){if(ent)NET.closeChat(true);else if(e.code==='Escape')NET.closeChat(false);}
-    else if(ent){if(id==='cccode')NET.join(e.target.value);else if(!NET.busy)startGame();}return;}
+    else if(ent)startGame();return;}
   if(!keys[e.code])pressed[e.code]=true;keys[e.code]=true;
   if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Tab'].includes(e.code))e.preventDefault();
-  if(game==='select'){if(e.code==='Enter'&&!NET.busy&&e.target.tagName!=='BUTTON')startGame();}
+  if(game==='select'){if(e.code==='Enter'&&e.target.tagName!=='BUTTON')startGame();}
   else if(game==='dead'){if(e.code==='Enter'||e.code==='NumpadEnter')respawn();}
   else if(game==='play'){if(e.code==='KeyI'||e.code==='Tab')openInv();else if(e.code==='KeyT')interact();
     else if(e.code==='Enter'&&NET.on){e.preventDefault();NET.openChat();}else if(NET.ask&&(e.code==='KeyY'||e.key==='y'||e.key==='Y'))NET.answer(true);else if(NET.ask&&e.code==='KeyN')NET.answer(false);}
@@ -727,10 +728,16 @@ function toast(t,col='#fff'){const d=document.createElement('div');d.className='
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ATTR=[['sil','Síla'],['obr','Obratnost'],['odl','Odolnost'],['int','Inteligence'],['cha','Charisma']];
 const ATTR_DESC={sil:'poškození válečníka',obr:'rychlost, kritické zásahy, poškození hraničáře',odl:'životy',int:'síla kouzel, rychlejší přebíjení',cha:'ceny u kupců, odměny za úkoly'};
-const CC={code:/^#[A-Za-z0-9]{6}$/.test(location.hash)?location.hash.slice(1).toUpperCase():'',name:'',race:'clovek',cls:'samurai',add:{sil:0,obr:0,odl:0,int:0,cha:0}};let PREV=HERO.samurai;
+const CC={name:'',race:'clovek',cls:'samurai',add:{sil:0,obr:0,odl:0,int:0,cha:0}};let PREV=HERO.samurai;
 const ccBase=k=>10+(RACES[CC.race].mod[k]||0)+(CLS[CC.cls].mod[k]||0);
 const ccFree=()=>5+(RACES[CC.race].free||0)-Object.values(CC.add).reduce((a,b)=>a+b,0);
 const modTxt=m=>Object.entries(m).map(([k,v])=>`${ATTR.find(a=>a[0]===k)[1]} ${v>0?'+':''}${v}`).join(', ');
+function saveHero(){try{localStorage.setItem('draci-ostrov',JSON.stringify(CC));}catch(e){}}
+function loadHero(){const a=Object.keys(RACES),b=Object.keys(CLS);CC.race=pick(a);CC.cls=pick(b);CC.name='Hrdina '+(100+Math.floor(Math.random()*900));
+  try{const o=JSON.parse(localStorage.getItem('draci-ostrov'));if(o&&a.includes(o.race)&&b.includes(o.cls)){CC.race=o.race;CC.cls=o.cls;CC.name=String(o.name).slice(0,14);
+    for(const k in CC.add)CC.add[k]=clamp(Math.floor(+(o.add||{})[k])||0,0,6);while(ccFree()<0)CC.add[Object.keys(CC.add).find(k=>CC.add[k]>0)]--;}}catch(e){}
+  saveHero();PREV=buildHero(CC.cls,CC.race);}
+function changeHero(){if(NET.duel||P.state==='dead'){toast('Teď to nejde','#ff9a9a');return;}closeInv();P.hidden=false;P.ult=null;dark=0;setP('move');showSelect();}
 function showSelect(){game='select';$('hud').classList.add('pre');$('sel').classList.remove('hide');renderCreate();}
 function renderCreate(){const s=$('sel'),r=RACES[CC.race],c=CLS[CC.cls];
   while(ccFree()<0){const k=ATTR.map(a=>a[0]).find(k=>CC.add[k]>0);CC.add[k]--;}
@@ -742,24 +749,25 @@ function renderCreate(){const s=$('sel'),r=RACES[CC.race],c=CLS[CC.cls];
   <div class="small">${c.desc} <span style="color:#7ef08a">${modTxt(c.mod)}</span> · Životy ${c.hp}<br>${Object.entries(c.ab).map(([k,a])=>`<b>${k}</b> ${a[0]}`).join(' · ')}</div>
   <div class="hd">Vlastnosti – volné body: <span style="color:#ffd84a">${ccFree()}</span></div>
   ${ATTR.map(([k,n])=>`<div class="ar"><span class="an">${n}</span><button class="pm" data-m="${k}" ${CC.add[k]?'':'disabled'}>−</button><span class="av">${ccBase(k)+CC.add[k]}</span><button class="pm" data-p="${k}" ${ccFree()>0?'':'disabled'}>+</button><span class="small">${ATTR_DESC[k]}</span></div>`).join('')}
-  </div></div><div class="nrow"><button id="ccgo">Hrát sám ▶</button><button class="ob" id="cchost">Založit online hru</button><input id="cccode" maxlength="6" placeholder="KÓD" value="${esc(CC.code)}"><button class="ob" id="ccjoin">Připojit se</button></div><div id="netst"></div>
+  </div></div><div class="nrow"><button id="ccgo">Hrát ▶</button></div>
   <div class="ctl"><b>WASD</b> pohyb · <b>J/mezerník/klik</b> útok · <b>Q E R F</b> schopnosti · <b>T</b> mluvit · <b>I</b> inventář · <b>H</b> lektvar</div>`;
   const inp=$('ccname');inp.oninput=()=>CC.name=inp.value;
   s.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{CC.race=b.dataset.r;PREV=buildHero(CC.cls,CC.race);renderCreate();});
   s.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{CC.cls=b.dataset.c;PREV=buildHero(CC.cls,CC.race);renderCreate();});
   s.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{if(ccFree()>0){CC.add[b.dataset.p]++;renderCreate();}});
   s.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{if(CC.add[b.dataset.m]>0){CC.add[b.dataset.m]--;renderCreate();}});
-  const ci=$('cccode');ci.oninput=()=>CC.code=ci.value;$('cchost').onclick=()=>{initAudio();NET.hostGame();};$('ccjoin').onclick=()=>{initAudio();NET.join(CC.code);};
-  $('ccgo').onclick=()=>{initAudio();if(!NET.busy)startGame();};}
+  $('ccgo').onclick=()=>{initAudio();startGame();};}
 function drawPreviews(){const c=$('ccprev');if(!c)return;const x=c.getContext('2d');x.clearRect(0,0,32,28);x.drawImage(PREV.walk[Math.floor(T*8)%4].r,0,0);}
 function startGame(){$('sel').classList.add('hide');$('hud').classList.remove('pre');
   const nm=(CC.name||'').trim()||'Bezejmenný';HERO[CC.cls]=buildHero(CC.cls,CC.race);
+  const old=P;CC.name=nm;saveHero();
   P={cls:CC.cls,race:CC.race,name:nm,level:1,xp:0,pts:ccFree(),attr:{},x:SPAWN.x,y:SPAWN.y-6,face:1,dir:{x:1,y:0},hp:0,maxHp:0,shownHp:0,state:'move',t:0,inv:0,combo:0,comboT:0,buf:0,cds:{Q:0,E:0,R:0,F:0},
     anim:0,moving:false,hit:false,ticks:0,ghostT:0,kx:0,ky:0,hurtT:0,ult:null,hidden:false,aim:0,deadT:0,vxs:0,vys:0,potCd:0,stats:{}};
   for(const [k] of ATTR)P.attr[k]=ccBase(k)+CC.add[k];
+  if(old){P.level=old.level;P.xp=old.xp;P.pts+=old.level-1;P.x=old.x;P.y=old.y;P.face=old.face;P.cds=old.cds;}
   computeStats();P.hp=P.maxHp;P.shownHp=P.hp;buildAbilHud();$('pcls').textContent=nm+' · '+CLS[P.cls].name;
-  NET.me=P;if(NET.on){P.x+=rnd(-20,20);P.y+=rnd(-8,8);}
-  if(NET.on&&!NET.host){enemies=[];dragon=null;}else populate();game='play';region='Vesnice Lipová';visited[region]=1;updQuestHud();
+  NET.me=P;game='play';if(old)return;
+  P.x+=rnd(-20,20);P.y+=rnd(-8,8);populate();region='Vesnice Lipová';visited[region]=1;updQuestHud();
   narrate(`Jsi <b>${esc(nm)}</b>, ${RACES[P.race].name.toLowerCase()} ${CLS[P.cls].name.toLowerCase()}. Loď tě vysadila na Dračím ostrově, kde řádí drak Ignis. Ve vesnici Lipová tě hledá starosta – dojdi k němu a stiskni <b>T</b>.`,10);}
 function computeStats(){const c=CLS[P.cls],A=P.attr,s={hp:0,dmg:1,cdr:0,spd:1,ls:0};
   for(const id of inv.eq){if(!id)continue;const m=ITEMS[id].mod;s.hp+=m.hp||0;s.dmg+=m.dmg||0;s.cdr+=m.cdr||0;s.spd+=m.spd||0;s.ls+=m.ls||0;}
@@ -1484,15 +1492,15 @@ function update(dt){
 function step(now,draw){
   const dt=Math.max(0.001,Math.min(NET.on?0.06:0.033,(now-last)/1000));last=now;
   if(NET.on)hitstop=0;
-  if(game==='play'||game==='dead'||(NET.on&&P&&game!=='select')){if(hitstop>0){hitstop-=dt;T+=dt*0.2;}else update(dt);}
+  if(game==='play'||game==='dead'||(NET.on&&P)){if(hitstop>0){hitstop-=dt;T+=dt*0.2;}else update(dt);}
   else T+=dt;
   if(game==='select'){drawPreviews();cam.x=lerp(cam.x,clamp(ICX+Math.cos(T*0.08)*300-W/2,0,WW-W),dt*0.5);cam.y=lerp(cam.y,clamp(ICY+Math.sin(T*0.08)*180-H/2,0,WH-H),dt*0.5);}
   else if(P){cam.x=lerp(cam.x,clamp(P.x-W/2,0,WW-W),Math.min(1,dt*7));cam.y=lerp(cam.y,clamp(P.y-H/2-8,0,WH-H),Math.min(1,dt*7));}
   if(draw){render();hud(dt);NET.drawTags();}
   for(const k in pressed)delete pressed[k];
 }
-function frame(now){step(now,true);requestAnimationFrame(frame);}
-buildIsland();showSelect();
+function frame(now){NET.raf=performance.now();step(now,true);requestAnimationFrame(frame);}
+buildIsland();loadHero();startGame();NET.auto();
 requestAnimationFrame(frame);
 </script>
 </body>
